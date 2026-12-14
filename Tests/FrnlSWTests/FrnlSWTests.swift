@@ -1,4 +1,6 @@
 import XCTest
+import GutSW
+import KrnlSW
 @testable import FrnlSW
 
 final class FrnlSWTests: XCTestCase {
@@ -20,8 +22,16 @@ final class FrnlSWTests: XCTestCase {
         }
     }
 
-    func testRuntimeOpenGetListCloseScope() {
-        let runtime = FrnlRuntime()
+    func testRuntimeOpenGetListCloseScopeWithLifecycleAndTelemetry() {
+        let telemetry = TelemetryController(initialLevel: .detailed)
+        let runtime = FrnlRuntime(telemetry: telemetry)
+
+        if case .ok(let startedState) = runtime.start() {
+            XCTAssertEqual(startedState, .running)
+        } else {
+            XCTFail("Expected runtime to start")
+        }
+
         let scope = FrnlScope(id: "main-ui", tokens: .defaultLight)
 
         if case .ok(let opened) = runtime.openScope(scope) {
@@ -36,6 +46,14 @@ final class FrnlSWTests: XCTestCase {
         XCTAssertTrue(runtime.closeScope(id: "main-ui"))
         XCTAssertNil(runtime.getScope(id: "main-ui"))
         XCTAssertFalse(runtime.closeScope(id: "main-ui"))
+        XCTAssertTrue(telemetry.records().contains { $0.event == "frnl.scope.opened" })
+        XCTAssertTrue(telemetry.records().contains { $0.event == "frnl.scope.closed" })
+
+        if case .ok(let stoppedState) = runtime.stop() {
+            XCTAssertEqual(stoppedState, .stopped)
+        } else {
+            XCTFail("Expected runtime to stop")
+        }
     }
 
     func testRuntimeRejectsBlankScopeId() {
