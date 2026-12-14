@@ -1,19 +1,9 @@
 import Foundation
+import GutSW
+import KrnlSW
 
-public struct FrnlError: Error, Equatable, Sendable {
-    public let code: String
-    public let message: String
-
-    public init(code: String, message: String) {
-        self.code = code
-        self.message = message
-    }
-}
-
-public enum FrnlResult<T: Sendable>: Sendable {
-    case ok(T)
-    case err(FrnlError)
-}
+public typealias FrnlError = GutError
+public typealias FrnlResult<T: Sendable> = GutResult<T>
 
 public enum EnvelopePhase: String, Equatable, Sendable {
     case attack
@@ -32,9 +22,9 @@ public struct EnvelopeSpec: Equatable, Sendable {
         self.releaseMs = releaseMs
     }
 
-    public func validate() -> FrnlResult<EnvelopeSpec> {
+    public func validate() -> GutResult<EnvelopeSpec> {
         if attackMs < 0 || sustainMs < 0 || releaseMs < 0 {
-            return .err(FrnlError(code: "INVALID_ENVELOPE", message: "Envelope durations must be non-negative"))
+            return .err(GutError(code: "INVALID_ENVELOPE", message: "Envelope durations must be non-negative"))
         }
         return .ok(self)
     }
@@ -112,24 +102,58 @@ public struct FrnlScope: Equatable, Sendable {
 
 public final class FrnlRuntime {
     private var scopes: [String: FrnlScope] = [:]
+    private let telemetry: TelemetryController?
+    public let lifecycle: ServiceLifecycle
 
-    public init() {}
+    public init(telemetry: TelemetryController? = nil) {
+        self.telemetry = telemetry
+        self.lifecycle = ServiceLifecycle(telemetry: telemetry)
+    }
 
-    public func openScope(_ scope: FrnlScope) -> FrnlResult<FrnlScope> {
-        guard !scope.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .err(FrnlError(code: "INVALID_SCOPE_ID", message: "Scope ID must not be blank"))
+    public func start() -> GutResult<ServiceState> {
+        if lifecycle.state == .uninitialized {
+            let initRes = lifecycle.initialize()
+            if case .err = initRes { return initRes }
+            let readyRes = lifecycle.markReady()
+            if case .err = readyRes { return readyRes }
+        }
+        return lifecycle.start()
+    }
+
+    public func stop() -> GutResult<ServiceState> {
+        lifecycle.stop()
+    }
+
+    public func openScope(_ scope: FrnlScope) -> GutResult<FrnlScope> {
+        guard !GutStrings.isBlankOrEmpty(scope.id) else {
+            return .err(GutError(code: "INVALID_SCOPE_ID", message: "Scope ID must not be blank"))
         }
         if case .err(let error) = scope.envelope.validate() {
             return .err(error)
         }
         scopes[scope.id] = scope
+        telemetry?.record(
+            event: "frnl.scope.opened",
+            requiredLevel: .standard,
+            attributes: ["scopeId": scope.id]
+        )
         return .ok(scope)
     }
 
     public func getScope(id: String) -> FrnlScope? { scopes[id] }
 
     @discardableResult
-    public func closeScope(id: String) -> Bool { scopes.removeValue(forKey: id) != nil }
+    public func closeScope(id: String) -> Bool {
+        let removed = scopes.removeValue(forKey: id) != nil
+        if removed {
+            telemetry?.record(
+                event: "frnl.scope.closed",
+                requiredLevel: .standard,
+                attributes: ["scopeId": id]
+            )
+        }
+        return removed
+    }
 
     public func listScopes() -> [FrnlScope] { Array(scopes.values) }
 }
